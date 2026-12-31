@@ -1,0 +1,60 @@
+# Secrets & Environment (STRICT)
+.env
+.env.*
+*.env
+*api_key*
+*apikey*
+*secret*
+*token*
+credentials*.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+
+# Screenshots, Captures & Audio Dumps (STRICT)
+screenshots/
+captures/
+frames/
+audio_dumps/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.wav
+*.pcm
+*.mp3
+
+# Raw Logs & Telemetry Dumps (STRICT)
+logs/
+dumps/
+evidence/
+audit/
+*.log
+*.raw
+*.jsonl
+*.pcap
+
+# Python / uv / Test / Build Artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
