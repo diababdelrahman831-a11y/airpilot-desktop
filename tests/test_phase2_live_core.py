@@ -80,6 +80,8 @@ def test_gemini_live_setup_payload_parsing_and_secret_hygiene(tmp_path: Path, mo
 
     cfg = load_config(env_path=env_file)
     assert cfg.gemini_api_key == fake_key
+    assert cfg.model == "gemini-2.5-flash-native-audio-preview-12-2025"
+    assert ProviderConfig().model == "gemini-2.5-flash-native-audio-preview-12-2025"
     assert fake_key not in repr(cfg)
     assert "[REDACTED_API_KEY]" in sanitize_secret(f"HTTP 403 key={fake_key}", fake_key)
     assert fake_key not in sanitize_secret(f"Error with {fake_key}")
@@ -96,6 +98,7 @@ def test_gemini_live_setup_payload_parsing_and_secret_hygiene(tmp_path: Path, mo
         silence_duration_ms=cfg.silence_duration_ms,
         start_sensitivity=cfg.start_sensitivity,
     )["setup"]
+    assert setup["model"] == "models/gemini-2.5-flash-native-audio-preview-12-2025"
     vad = setup["realtimeInputConfig"]["automaticActivityDetection"]
     assert vad["silenceDurationMs"] == 500
     assert vad["startOfSpeechSensitivity"] == "START_SENSITIVITY_LOW"
@@ -254,6 +257,8 @@ async def test_live_session_win_l_zero_bytes_and_kill_switch_under_100ms() -> No
     assert telemetry.audio_bytes_while_locked == 0
     assert telemetry.audio_bytes_after_unlock == 640
     assert telemetry.post_unlock_resumed is True
+    assert telemetry.post_unlock_resume_latency_ms is not None
+    assert 0.0 <= telemetry.post_unlock_resume_latency_ms < 500.0
     assert telemetry.gate_sent_rms_dbfs == "-Infinity"
     assert telemetry.locked_chunks_dropped >= 10
     assert telemetry.lock_events == 1
@@ -262,3 +267,31 @@ async def test_live_session_win_l_zero_bytes_and_kill_switch_under_100ms() -> No
     assert telemetry.stop_latency_ms < 100.0
     assert mock_audio.stopped is True
     assert created[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_gemini_live_provider_sends_jpeg_screen_frames_by_default() -> None:
+    sent_payloads: list[dict[str, Any]] = []
+
+    class _FakeWs:
+        async def send(self, data: str) -> None:
+            sent_payloads.append(json.loads(data))
+
+    class _NoopCb:
+        def on_ready(self) -> None: ...
+        def on_audio_out(self, pcm24k: bytes) -> None: ...
+        def on_assistant_transcript(self, text: str) -> None: ...
+        def on_user_transcript(self, text: str, is_final: bool) -> None: ...
+        def on_tool_call(self, call: ToolCallEvent) -> None: ...
+        def on_interrupted(self) -> None: ...
+        def on_error(self, message: str) -> None: ...
+        def on_closed(self) -> None: ...
+
+    prov = GeminiLiveProvider("AIzaSyTestFakeKey1234567890abcdef", ProviderConfig(), _NoopCb())
+    prov._ws = _FakeWs()
+    prov._ready = True
+
+    ok = await prov.send_screen_frame(b"\xff\xd8\xff\xe0fakejpeg")
+    assert ok is True
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["realtimeInput"]["video"]["mimeType"] == "image/jpeg"

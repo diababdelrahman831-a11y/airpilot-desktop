@@ -52,7 +52,8 @@ def test_grounding_catches_no_tool_and_unverified_tool_claims_but_allows_honest_
 
 def test_screen_engine_never_returns_stale_frame_and_deduplicates_unchanged_frames() -> None:
     engine = ScreenEngine()
-    stale = CapturedFrame(b"old", "image/webp", 640, 360, Rect(0, 0, 1920, 1080), timestamp_ms=1000, visual_hash=0b1010)
+    assert engine.image_format == "JPEG"
+    stale = CapturedFrame(b"\xff\xd8old", "image/jpeg", 640, 360, Rect(0, 0, 1920, 1080), timestamp_ms=1000, visual_hash=0b1010)
     engine._latest = stale
     engine.capture = lambda monitor_index=1: stale  # type: ignore[method-assign]
 
@@ -64,3 +65,11 @@ def test_screen_engine_never_returns_stale_frame_and_deduplicates_unchanged_fram
     assert engine.should_send_frame(stale, ui_fingerprint="fp1", force=False) is False
     assert engine.should_send_frame(stale, ui_fingerprint="fp2", force=False) is True
     assert engine.should_send_frame(stale, ui_fingerprint="fp2", force=True) is True
+
+
+def test_screen_engine_default_capture_outputs_valid_jpeg() -> None:
+    engine = ScreenEngine()
+    frame = engine.capture()
+    assert frame is not None
+    assert frame.mime_type == "image/jpeg"
+    assert frame.image_bytes.startswith(b"\xff\xd8")

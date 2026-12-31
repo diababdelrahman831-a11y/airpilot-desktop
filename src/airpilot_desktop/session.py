@@ -42,6 +42,7 @@ class SessionTelemetry:
     audio_bytes_while_locked: int = 0
     audio_bytes_after_unlock: int = 0
     post_unlock_resumed: bool = False
+    post_unlock_resume_latency_ms: float | None = None
     locked_chunks_dropped: int = 0
     gate_chunks_dropped: int = 0
     gate_raw_rms_dbfs: str = "-Infinity"
@@ -75,6 +76,11 @@ class SessionTelemetry:
             "audio_bytes_while_locked": self.audio_bytes_while_locked,
             "audio_bytes_after_unlock": self.audio_bytes_after_unlock,
             "post_unlock_resumed": self.post_unlock_resumed,
+            "post_unlock_resume_latency_ms": (
+                round(self.post_unlock_resume_latency_ms, 2)
+                if self.post_unlock_resume_latency_ms is not None
+                else None
+            ),
             "locked_chunks_dropped": self.locked_chunks_dropped,
             "gate_chunks_dropped": self.gate_chunks_dropped,
             "gate_raw_rms_dbfs": self.gate_raw_rms_dbfs,
@@ -159,6 +165,7 @@ class LiveDesktopSession:
         self._turn_user_utterance: str = ""
         self._turn_had_tool_call: bool = False
         self._last_tool_verified: bool = False
+        self._unlocked_at_perf: float | None = None
 
     def _build_provider(self) -> VoiceVisionProvider:
         p_cfg = ProviderConfig(
@@ -271,6 +278,7 @@ class LiveDesktopSession:
         else:
             if self.telemetry.lock_events > 0:
                 self.telemetry.unlock_events += 1
+                self._unlocked_at_perf = time.perf_counter()
             if self.overlay and not self._stopping.is_set():
                 self.overlay.set_status("Listening", "#22d3ee")
             print(f"AIRPILOT_LOCK_EVENT locked=False unlocks={self.telemetry.unlock_events}", flush=True)
@@ -308,7 +316,12 @@ class LiveDesktopSession:
                 self.telemetry.audio_bytes_while_locked += len(pcm16k)
             elif self.telemetry.unlock_events > 0:
                 self.telemetry.audio_bytes_after_unlock += len(pcm16k)
-                self.telemetry.post_unlock_resumed = True
+                if not self.telemetry.post_unlock_resumed:
+                    self.telemetry.post_unlock_resumed = True
+                    if self._unlocked_at_perf is not None:
+                        self.telemetry.post_unlock_resume_latency_ms = (
+                            time.perf_counter() - self._unlocked_at_perf
+                        ) * 1000.0
             self.telemetry.audio_chunks_sent += 1
             self.telemetry.audio_bytes_sent += len(pcm16k)
 
