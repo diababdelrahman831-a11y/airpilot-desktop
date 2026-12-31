@@ -1,6 +1,6 @@
 [project]
 name = "airpilot-desktop"
-version = "0.1.0"
+version = "1.0.0"
 description = "Windows 11 real-time voice & vision AI desktop agent with strict grounding, UIA, DPI-aware coordinates, UIPI detection, and HITL safety."
 readme = "README.md"
 requires-python = ">=3.12"

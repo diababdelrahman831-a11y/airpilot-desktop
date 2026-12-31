@@ -6,6 +6,7 @@ from collections import deque
 import ctypes
 from ctypes import wintypes
 import sys
+import threading
 import time
 from typing import Any, Iterable, Protocol
 
@@ -276,8 +277,7 @@ class UiaEngine:
         self.max_depth = max_depth
         self.max_nodes = max_nodes
         self.max_children_per_node = max_children_per_node
-        self._uia: Any = None
-        self._walker: Any = None
+        self._tls = threading.local()
         self._ensure_com()
 
     def _ensure_com(self) -> tuple[Any, Any] | None:
@@ -287,18 +287,20 @@ class UiaEngine:
             import comtypes
             import comtypes.client
 
-            try:
-                comtypes.CoInitialize()
-            except OSError:
-                pass
-            if self._uia is None:
+            if not getattr(self._tls, "co_init", False):
+                try:
+                    comtypes.CoInitialize()
+                except OSError:
+                    pass
+                self._tls.co_init = True
+            if getattr(self._tls, "uia", None) is None:
                 uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
-                self._uia = comtypes.client.CreateObject(
+                self._tls.uia = comtypes.client.CreateObject(
                     uia_mod.CUIAutomation,
                     interface=uia_mod.IUIAutomation,
                 )
-                self._walker = self._uia.ControlViewWalker
-            return self._uia, self._walker
+                self._tls.walker = self._tls.uia.ControlViewWalker
+            return self._tls.uia, self._tls.walker
         except Exception:
             return None
 
@@ -316,7 +318,10 @@ class UiaEngine:
             return UiSnapshot(window=win, elements=(), captured_at_ms=ts_ms, elapsed_ms=elapsed, timed_out=False)
 
         uia, walker = com
-        remaining_ms = max(10.0, self.timeout_ms - (time.perf_counter() - started) * 1000.0)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        # Reserve 35ms COM call safety margin so heavy Chrome/Electron trees never exceed 400ms total
+        com_margin_ms = 35.0 if self.timeout_ms >= 100.0 else 0.0
+        remaining_ms = max(10.0, self.timeout_ms - elapsed_ms - com_margin_ms)
         deadline = time.perf_counter() + (remaining_ms / 1000.0)
         try:
             root_el = uia.ElementFromHandle(win.hwnd)

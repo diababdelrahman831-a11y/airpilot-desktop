@@ -42,6 +42,16 @@ def snapshot_changed(before: UiSnapshot | None, after: UiSnapshot) -> bool:
     return bool(after.elements) and after.fingerprint() != before.fingerprint()
 
 
+_APP_TITLE_HINTS: dict[str, tuple[str, ...]] = {
+    "calculator": ("calculator", "الحاسبة", "الآلة الحاسبة", "rechner"),
+    "notepad": ("notepad", "المفكرة", "editor"),
+    "chrome": ("chrome", "google chrome"),
+    "msedge": ("edge", "microsoft edge"),
+    "mspaint": ("paint", "الرسام"),
+    "code": ("visual studio code", "vs code"),
+}
+
+
 def proves_action(
     action_type: str,
     before: UiSnapshot | None,
@@ -53,7 +63,16 @@ def proves_action(
     if after.window.uipi_blocked:
         return False
     if expected_process:
-        if expected_process.lower() not in after.window.process_name.lower():
+        exp = expected_process.lower()
+        proc_l = after.window.process_name.lower()
+        title_l = after.window.title.lower()
+        title_hints = _APP_TITLE_HINTS.get(exp, (exp,))
+        proc_match = exp in proc_l
+        uwp_title_match = (
+            ("applicationframehost" in proc_l or "calculator" in proc_l or proc_l != (before.window.process_name.lower() if before else ""))
+            and any(h in title_l for h in title_hints)
+        )
+        if not (proc_match or uwp_title_match):
             return False
     if expected_title_contains:
         if expected_title_contains.lower() not in after.window.title.lower():
@@ -61,7 +80,13 @@ def proves_action(
     if action_type == "open_app" and expected_process:
         return True
     if action_type == "open_settings":
-        return "applicationframehost" in after.window.process_name.lower() or "settings" in after.window.title.lower() or "الإعدادات" in after.window.title
+        t_low = after.window.title.lower()
+        return (
+            "applicationframehost" in after.window.process_name.lower()
+            or "settings" in t_low
+            or "einstellungen" in t_low
+            or "الإعدادات" in after.window.title
+        )
     return snapshot_changed(before, after)
 
 

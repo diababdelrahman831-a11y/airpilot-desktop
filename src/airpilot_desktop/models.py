@@ -120,6 +120,7 @@ class ActionResult:
     active_title: str = ""
     screen_summary: str = ""
     visible_elements_count: int = 0
+    uia_elapsed_ms: float = 0.0
     ui_elements: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -160,6 +161,7 @@ class ActionResult:
                 "screen_changed": self.screen_changed,
                 "screen_summary": self.screen_summary,
                 "visible_elements_count": self.visible_elements_count,
+                "uia_elapsed_ms": round(self.uia_elapsed_ms, 2),
                 "screen_state": screen_state,
                 "ui_elements": trimmed_elements,
             }

@@ -19,7 +19,8 @@ class FrameSource(Protocol):
 def compute_dhash(image: Image.Image) -> int:
     """Compute a 64-bit difference hash (dHash) for fast screen-change detection."""
     gray = image.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
-    pixels = list(gray.getdata())
+    getter = getattr(gray, "get_flattened_data", None)
+    pixels = list(getter() if callable(getter) else gray.getdata())
     bits = 0
     for row in range(8):
         offset = row * 9
@@ -56,7 +57,8 @@ class ScreenEngine:
 
     def capture(self, monitor_index: int = 1) -> CapturedFrame | None:
         try:
-            with mss.mss() as sct:
+            mss_cls = getattr(mss, "MSS", mss.mss)
+            with mss_cls() as sct:
                 monitors = sct.monitors
                 idx = monitor_index if 0 <= monitor_index < len(monitors) else (1 if len(monitors) > 1 else 0)
                 mon = monitors[idx]

@@ -312,7 +312,13 @@ class FloatingPillOverlay:
                         dlg.title("AirPilot Safety Confirmation")
                         dlg.attributes("-topmost", True)
                         dlg.configure(bg="#0f172a")
-                        dlg.geometry("420x170+120+120")
+                        dlg.geometry("440x185+160+160")
+                        dlg.deiconify()
+                        dlg.lift()
+                        try:
+                            dlg.focus_force()
+                        except Exception:
+                            pass
 
                         tk.Label(
                             dlg,

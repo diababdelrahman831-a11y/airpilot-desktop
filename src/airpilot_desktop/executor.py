@@ -18,8 +18,8 @@ from airpilot_desktop.safety_gate import SafetyGate
 from airpilot_desktop.screen_engine import ScreenEngine
 from airpilot_desktop.screen_lock import SessionLockGuard, is_workstation_locked_sync
 from airpilot_desktop.uia_engine import UiaEngine
-from airpilot_desktop.uipi import ELEVATED_WINDOW_BLOCKED
-from airpilot_desktop.verification import ScreenGrounding, await_stable, proves_action, snapshot_changed
+from airpilot_desktop.uipi import ELEVATED_WINDOW_BLOCKED, check_hwnd_elevation
+from airpilot_desktop.verification import ScreenGrounding, _APP_TITLE_HINTS, await_stable, proves_action, snapshot_changed
 
 _APP_ALIASES: dict[str, tuple[str, str]] = {
     # alias -> (command/executable, expected_process_substring)
@@ -168,6 +168,11 @@ class Win32InputDriver:
 
     def launch_app(self, command: str) -> bool:
         try:
+            if sys.platform == "win32":
+                try:
+                    ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+                except Exception:
+                    pass
             subprocess.Popen([command], shell=False)
             return True
         except FileNotFoundError:
@@ -181,12 +186,119 @@ class Win32InputDriver:
 
     def open_uri(self, uri: str) -> bool:
         try:
+            if sys.platform == "win32":
+                try:
+                    ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+                except Exception:
+                    pass
             if uri.startswith("ms-settings:"):
                 os.startfile(uri)  # type: ignore[attr-defined]
                 return True
             return bool(webbrowser.open(uri, new=2))
         except Exception:
             return False
+
+    def focus_matching_window(
+        self,
+        expected_process: str | None = None,
+        expected_title_contains: str | None = None,
+        is_browser_uri: bool = False,
+        is_settings: bool = False,
+    ) -> bool:
+        """
+        Bring a newly launched top-level window past Windows 11 Foreground Lock when the voice agent
+        runs in a background process. Strictly skips elevated (UIPI) windows.
+        """
+        if sys.platform != "win32":
+            return False
+        import psutil
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        matched_hwnd = 0
+        browser_procs = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"}
+        title_hints = _APP_TITLE_HINTS.get((expected_process or "").lower(), ((expected_process or "").lower(),)) if expected_process else ()
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            nonlocal matched_hwnd
+            if not user32.IsWindowVisible(wintypes.HWND(hwnd)):
+                return True
+            length = int(user32.GetWindowTextLengthW(wintypes.HWND(hwnd)))
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(wintypes.HWND(hwnd), buf, len(buf))
+            title = buf.value.strip()
+            title_l = title.lower()
+
+            pid_val = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid_val))
+            pid = int(pid_val.value)
+            if pid <= 0:
+                return True
+            try:
+                proc_l = psutil.Process(pid).name().lower()
+            except Exception:
+                return True
+
+            if is_settings:
+                ok = (
+                    "systemsettings" in proc_l
+                    or ("applicationframehost" in proc_l and any(k in title_l for k in ("settings", "einstellungen", "الإعدادات")))
+                )
+            elif is_browser_uri:
+                ok = proc_l in browser_procs and (
+                    not expected_title_contains or expected_title_contains.lower() in title_l
+                )
+            elif expected_process:
+                exp = expected_process.lower()
+                ok = (exp in proc_l) or any(h and h in title_l for h in title_hints)
+            else:
+                ok = False
+
+            if ok:
+                matched_hwnd = int(hwnd)
+                return False
+            return True
+
+        cb = WNDENUMPROC(_enum_cb)
+        user32.EnumWindows(cb, 0)
+        if not matched_hwnd or matched_hwnd == fg_hwnd:
+            return matched_hwnd == fg_hwnd and matched_hwnd != 0
+
+        if check_hwnd_elevation(matched_hwnd).blocked:
+            return False
+
+        SW_RESTORE = 9
+        SW_SHOW = 5
+        fg_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(fg_hwnd), None) or 0) if fg_hwnd else 0
+        target_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(matched_hwnd), None) or 0)
+        cur_tid = int(kernel32.GetCurrentThreadId())
+
+        attached_fg = False
+        attached_tgt = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(wintypes.DWORD(cur_tid), wintypes.DWORD(fg_tid), True))
+            if target_tid and target_tid != cur_tid and target_tid != fg_tid:
+                attached_tgt = bool(user32.AttachThreadInput(wintypes.DWORD(cur_tid), wintypes.DWORD(target_tid), True))
+            if user32.IsIconic(wintypes.HWND(matched_hwnd)):
+                user32.ShowWindow(wintypes.HWND(matched_hwnd), SW_RESTORE)
+            else:
+                user32.ShowWindow(wintypes.HWND(matched_hwnd), SW_SHOW)
+            user32.BringWindowToTop(wintypes.HWND(matched_hwnd))
+            user32.SetForegroundWindow(wintypes.HWND(matched_hwnd))
+            return int(user32.GetForegroundWindow() or 0) == matched_hwnd
+        except Exception:
+            return False
+        finally:
+            if attached_tgt:
+                user32.AttachThreadInput(wintypes.DWORD(cur_tid), wintypes.DWORD(target_tid), False)
+            if attached_fg:
+                user32.AttachThreadInput(wintypes.DWORD(cur_tid), wintypes.DWORD(fg_tid), False)
 
 
 def find_best_element(query: str, elements: tuple[UiElement, ...] | list[UiElement]) -> UiElement | None:
@@ -269,6 +381,7 @@ class WindowsExecutor:
             active_title=active_title,
             screen_summary=summary,
             visible_elements_count=len(elements),
+            uia_elapsed_ms=snap.elapsed_ms if snap else 0.0,
             ui_elements=self._serialize_elements(elements),
         )
 
@@ -452,6 +565,11 @@ class WindowsExecutor:
 
         # 6. Post-action stability verification (early-exit)
         verified_snap: list[UiSnapshot] = []
+        nav_actions = {"open_app", "open_settings", "open_url", "web_search", "search_youtube"}
+        is_nav = action_type in nav_actions
+        is_browser_uri = action_type in {"open_url", "web_search", "search_youtube"}
+        focus_fn = getattr(self.driver, "focus_matching_window", None)
+        focus_attempts = [0]
 
         def observe_proof() -> str | None:
             snap = self.uia.extract_active_window()
@@ -460,12 +578,25 @@ class WindowsExecutor:
             if proves_action(action_type, before, snap, expected_proc, expected_title):
                 verified_snap.clear()
                 verified_snap.append(snap)
+                if is_nav:
+                    # Browser/UWP titles mutate while loading (URL -> page title); key on proven window identity
+                    return f"{snap.window.hwnd}:{snap.window.process_name.lower()}:{expected_title or expected_proc or action_type}"
                 return f"{snap.window.hwnd}:{snap.window.process_name.lower()}:{snap.window.title}"
+            # If Windows Foreground Lock opened the launched app/browser behind the active window, bring it forward
+            if is_nav and callable(focus_fn) and focus_attempts[0] < 3:
+                focus_attempts[0] += 1
+                focus_fn(
+                    expected_process=expected_proc,
+                    expected_title_contains=expected_title,
+                    is_browser_uri=is_browser_uri,
+                    is_settings=(action_type == "open_settings"),
+                )
             return None
 
+        verify_budget = max(self.verify_timeout_ms, 3000.0) if is_nav else self.verify_timeout_ms
         proof = await_stable(
             observe_proof,
-            timeout_ms=self.verify_timeout_ms,
+            timeout_ms=verify_budget,
             interval_ms=self.verify_interval_ms,
         )
         after = verified_snap[0] if verified_snap else self.uia.extract_active_window()
