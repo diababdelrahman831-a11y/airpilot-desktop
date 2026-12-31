@@ -1,10 +1,12 @@
-"""WASAPI audio policy: PCM16 resampling, auto Half-Duplex 400ms speaker gate, and lock-screen 0-byte cutoff."""
+"""WASAPI audio policy: PCM16 resampling, buffer-drain Half-Duplex 400ms speaker gate, and lock-screen 0-byte cutoff."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 import re
+import threading
 
 import numpy as np
 
@@ -39,8 +41,20 @@ def classify_output_device(device_name: str) -> AudioOutputKind:
     return AudioOutputKind.SPEAKER
 
 
+def compute_rms_dbfs(pcm16_bytes: bytes) -> float:
+    """Compute RMS level in dBFS for mono PCM16 bytes (-inf for silence)."""
+    if not pcm16_bytes or len(pcm16_bytes) < 2:
+        return float("-inf")
+    samples = np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.float64)
+    mean_sq = float(np.mean(samples * samples))
+    if mean_sq <= 0.0:
+        return float("-inf")
+    rms = math.sqrt(mean_sq) / 32768.0
+    return 20.0 * math.log10(max(rms, 1e-12))
+
+
 def resample_pcm16(pcm_bytes: bytes, src_rate: int, dst_rate: int) -> bytes:
-    """Resample mono little-endian signed 16-bit PCM between device native rate (e.g. 48kHz/16kHz HFP) and Gemini Live."""
+    """Resample mono little-endian signed 16-bit PCM between device native rate (48k/44.1k/16k HFP) and Gemini Live."""
     if src_rate <= 0 or dst_rate <= 0:
         raise ValueError(f"Sample rates must be positive (src={src_rate}, dst={dst_rate})")
     if not pcm_bytes or src_rate == dst_rate:
@@ -65,8 +79,11 @@ def resample_pcm16(pcm_bytes: bytes, src_rate: int, dst_rate: int) -> bytes:
 
 class HalfDuplexGate:
     """
-    Auto-switching Half-Duplex 400ms echo gate:
+    Thread-safe, buffer-drain-aware Half-Duplex 400ms echo gate:
     - ENABLED on laptop internal/external speakers (prevents self-interruption).
+    - Keeps mic closed for the ENTIRE duration the playback buffer is non-empty, and starts
+      the 400ms tail countdown ONLY AFTER the actual WASAPI playback buffer finishes draining
+      (plus DAC hardware latency), NOT when the last WebSocket packet arrives.
     - DISABLED automatically when output switches to USB/Bluetooth headset/headphones.
     - ALWAYS blocks (0 bytes) when Windows workstation is locked (Win+L).
     """
@@ -76,42 +93,91 @@ class HalfDuplexGate:
         output_device_name: str = "Speakers (Realtek Audio)",
         tail_ms: float = DEFAULT_HALF_DUPLEX_TAIL_MS,
     ) -> None:
+        self._lock = threading.Lock()
         self.tail_ms = tail_ms
         self._output_device_name = output_device_name
         self._output_kind = classify_output_device(output_device_name)
+        self._playback_buffer_active: bool = False
         self._gate_until_ms: float = 0.0
 
     @property
     def output_kind(self) -> AudioOutputKind:
-        return self._output_kind
+        with self._lock:
+            return self._output_kind
+
+    @property
+    def output_device_name(self) -> str:
+        with self._lock:
+            return self._output_device_name
 
     @property
     def gate_enabled(self) -> bool:
-        return self._output_kind == AudioOutputKind.SPEAKER
+        with self._lock:
+            return self._output_kind == AudioOutputKind.SPEAKER
+
+    @property
+    def playback_active(self) -> bool:
+        with self._lock:
+            return self._playback_buffer_active
 
     def set_output_device(self, device_name: str) -> AudioOutputKind:
-        self._output_device_name = device_name
-        self._output_kind = classify_output_device(device_name)
-        if not self.gate_enabled:
-            self._gate_until_ms = 0.0
-        return self._output_kind
+        with self._lock:
+            self._output_device_name = device_name
+            self._output_kind = classify_output_device(device_name)
+            if self._output_kind != AudioOutputKind.SPEAKER:
+                self._playback_buffer_active = False
+                self._gate_until_ms = 0.0
+            return self._output_kind
+
+    def on_playback_enqueued(self) -> None:
+        """Called when PCM audio is pushed into the WASAPI playback ring buffer."""
+        with self._lock:
+            if self._output_kind == AudioOutputKind.SPEAKER:
+                self._playback_buffer_active = True
+
+    def on_playback_buffer_drained(self, now_ms: float, hardware_latency_ms: float = 0.0) -> None:
+        """
+        Called by the WASAPI playback callback the exact moment the output ring buffer empties.
+        Starts the 400ms echo tail countdown after actual playback drain + DAC latency.
+        """
+        with self._lock:
+            self._playback_buffer_active = False
+            if self._output_kind == AudioOutputKind.SPEAKER:
+                until = now_ms + max(0.0, hardware_latency_ms) + self.tail_ms
+                if until > self._gate_until_ms:
+                    self._gate_until_ms = until
 
     def on_playback_chunk(self, pcm24k_bytes: bytes, now_ms: float, sample_rate: int = GEMINI_OUT_RATE) -> None:
-        if not pcm24k_bytes or not self.gate_enabled:
+        """Convenience helper when running without a live ring buffer (estimates drain = now + chunk_duration)."""
+        if not pcm24k_bytes:
             return
-        num_samples = len(pcm24k_bytes) // 2
-        duration_ms = (num_samples / float(sample_rate)) * 1000.0
-        until = now_ms + duration_ms + self.tail_ms
-        if until > self._gate_until_ms:
-            self._gate_until_ms = until
+        with self._lock:
+            if self._output_kind != AudioOutputKind.SPEAKER:
+                return
+            num_samples = len(pcm24k_bytes) // 2
+            duration_ms = (num_samples / float(sample_rate)) * 1000.0
+            until = now_ms + duration_ms + self.tail_ms
+            if until > self._gate_until_ms:
+                self._gate_until_ms = until
 
     def flush_playback(self) -> None:
-        self._gate_until_ms = 0.0
+        with self._lock:
+            self._playback_buffer_active = False
+            self._gate_until_ms = 0.0
+
+    def is_mic_gated(self, now_ms: float) -> bool:
+        with self._lock:
+            if self._output_kind != AudioOutputKind.SPEAKER:
+                return False
+            return self._playback_buffer_active or now_ms < self._gate_until_ms
 
     def filter_mic_chunk(self, pcm_bytes: bytes, now_ms: float, locked: bool = False) -> bytes:
-        """Return pcm_bytes if allowed, or b'' (0 bytes) if locked or inside Half-Duplex gate/tail."""
-        if locked:
+        """Return pcm_bytes if allowed, or b'' (0 bytes) if locked or inside Half-Duplex playback/tail."""
+        if locked or not pcm_bytes:
             return b""
-        if self.gate_enabled and now_ms < self._gate_until_ms:
-            return b""
-        return pcm_bytes
+        with self._lock:
+            if self._output_kind == AudioOutputKind.SPEAKER and (
+                self._playback_buffer_active or now_ms < self._gate_until_ms
+            ):
+                return b""
+            return pcm_bytes
