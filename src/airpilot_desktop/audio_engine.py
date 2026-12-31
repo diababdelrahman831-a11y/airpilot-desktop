@@ -100,6 +100,8 @@ class WasapiAudioEngine:
         self.audio_bytes_while_locked: int = 0
         self.locked_chunks_dropped: int = 0
         self.gate_chunks_dropped: int = 0
+        self.gate_raw_rms_dbfs: float = float("-inf")
+        self.gate_sent_rms_dbfs: float = float("-inf")
         self.last_rms_dbfs: float = float("-inf")
         self.drain_events: int = 0
 
@@ -233,6 +235,10 @@ class WasapiAudioEngine:
         allowed = self.gate.filter_mic_chunk(pcm16k, now_ms=now_ms, locked=self.lock_guard.is_locked)
         if not allowed:
             self.gate_chunks_dropped += 1
+            raw_rms = compute_rms_dbfs(pcm16k)
+            if raw_rms > self.gate_raw_rms_dbfs:
+                self.gate_raw_rms_dbfs = raw_rms
+            # 0 bytes transmitted while gated -> sent RMS stays -Infinity
             return
 
         # Re-check lock right before emitting to enforce strict 0-byte lock guarantee

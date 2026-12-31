@@ -24,7 +24,7 @@ def sanitize_secret(text: str, api_key: str = "") -> str:
 @dataclass(frozen=True)
 class DesktopConfig:
     gemini_api_key: str
-    model: str = "gemini-2.5-flash-native-audio-preview"
+    model: str = "gemini-2.5-flash-native-audio-preview-12-2025"
     base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     silence_duration_ms: int = 500
     start_sensitivity: str = "START_SENSITIVITY_LOW"
@@ -48,7 +48,7 @@ def load_config(env_path: Path | None = None) -> DesktopConfig:
         load_dotenv(dotenv_path=target, override=False)
 
     api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    model = (os.environ.get("AIRPILOT_GEMINI_MODEL") or "gemini-2.5-flash-native-audio-preview").strip()
+    model = (os.environ.get("AIRPILOT_GEMINI_MODEL") or "gemini-2.5-flash-native-audio-preview-12-2025").strip()
     silence_ms = int(os.environ.get("AIRPILOT_SILENCE_MS") or "500")
     return DesktopConfig(
         gemini_api_key=api_key,

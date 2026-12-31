@@ -10,7 +10,7 @@ from typing import Any, Callable, Protocol
 @dataclass(frozen=True)
 class ProviderConfig:
     provider_name: str = "gemini_live"
-    model: str = "gemini-2.5-flash-native-audio-preview"
+    model: str = "gemini-2.5-flash-native-audio-preview-12-2025"
     silence_duration_ms: int = 500
     media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
     extra: dict[str, Any] = field(default_factory=dict)

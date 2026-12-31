@@ -39,7 +39,7 @@ class ScreenEngine:
         self,
         max_width: int = 1280,
         jpeg_quality: int = 65,
-        image_format: str = "WEBP",
+        image_format: str = "JPEG",
         dhash_threshold: int = 3,
     ) -> None:
         self.max_width = max_width

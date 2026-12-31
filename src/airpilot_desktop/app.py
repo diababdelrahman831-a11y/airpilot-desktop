@@ -22,6 +22,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--input-device", default=None, help="WASAPI input device index or name substring")
     p.add_argument("--output-device", default=None, help="WASAPI output device index or name substring")
     p.add_argument("--duration", type=float, default=None, help="Optional auto-stop duration in seconds")
+    p.add_argument("--telemetry-out", default=None, help="Optional path to write redacted JSON telemetry summary")
     p.add_argument("--list-audio", action="store_true", help="Print detected WASAPI endpoints and exit")
     return p
 
@@ -64,7 +65,13 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGINT, _on_sigint)
     telemetry = asyncio.run(session.run(duration_sec=args.duration))
-    print(json.dumps(telemetry.to_dict(), ensure_ascii=False, indent=2))
+    payload = json.dumps(telemetry.to_dict(), ensure_ascii=False, indent=2)
+    if args.telemetry_out:
+        from pathlib import Path
+        out_path = Path(args.telemetry_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    print(payload, flush=True)
     return 0
 
 

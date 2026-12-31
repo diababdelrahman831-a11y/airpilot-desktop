@@ -40,14 +40,19 @@ class SessionTelemetry:
     audio_chunks_sent: int = 0
     audio_bytes_sent: int = 0
     audio_bytes_while_locked: int = 0
+    audio_bytes_after_unlock: int = 0
+    post_unlock_resumed: bool = False
     locked_chunks_dropped: int = 0
     gate_chunks_dropped: int = 0
+    gate_raw_rms_dbfs: str = "-Infinity"
+    gate_sent_rms_dbfs: str = "-Infinity"
     frames_sent: int = 0
     tool_calls: int = 0
     self_interruptions: int = 0
     no_tool_action_claims: int = 0
     unverified_tool_action_claims: int = 0
     lock_events: int = 0
+    unlock_events: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -68,14 +73,19 @@ class SessionTelemetry:
             "audio_chunks_sent": self.audio_chunks_sent,
             "audio_bytes_sent": self.audio_bytes_sent,
             "audio_bytes_while_locked": self.audio_bytes_while_locked,
+            "audio_bytes_after_unlock": self.audio_bytes_after_unlock,
+            "post_unlock_resumed": self.post_unlock_resumed,
             "locked_chunks_dropped": self.locked_chunks_dropped,
             "gate_chunks_dropped": self.gate_chunks_dropped,
+            "gate_raw_rms_dbfs": self.gate_raw_rms_dbfs,
+            "gate_sent_rms_dbfs": self.gate_sent_rms_dbfs,
             "frames_sent": self.frames_sent,
             "tool_calls": self.tool_calls,
             "self_interruptions": self.self_interruptions,
             "no_tool_action_claims": self.no_tool_action_claims,
             "unverified_tool_action_claims": self.unverified_tool_action_claims,
             "lock_events": self.lock_events,
+            "unlock_events": self.unlock_events,
             "errors": list(self.errors),
         }
 
@@ -185,6 +195,14 @@ class LiveDesktopSession:
             if self.overlay:
                 badge = "Speaker 400ms" if self.audio.gate.gate_enabled else "Headset"
                 self.overlay.set_audio_badge(badge)
+        print(
+            f"AIRPILOT_LIVE_READY in={self.telemetry.input_device}({self.telemetry.input_rate}Hz) "
+            f"out={self.telemetry.output_device}({self.telemetry.output_rate}Hz) "
+            f"half_duplex={self.telemetry.half_duplex_enabled} "
+            f"wts={self.telemetry.wts_lock_registered} hotkey={self.telemetry.hotkey_registered} "
+            f"noactivate={self.telemetry.overlay_noactivate}",
+            flush=True,
+        )
         if self.enable_screen_pump and self._loop is not None:
             self._frame_task = self._loop.create_task(self._screen_pump_loop(), name="AirPilotScreenPump")
 
@@ -249,9 +267,13 @@ class LiveDesktopSession:
                 self.audio.flush_playback()
             if self.overlay:
                 self.overlay.set_status("Locked (0B)", "#f59e0b")
+            print(f"AIRPILOT_LOCK_EVENT locked=True count={self.telemetry.lock_events}", flush=True)
         else:
+            if self.telemetry.lock_events > 0:
+                self.telemetry.unlock_events += 1
             if self.overlay and not self._stopping.is_set():
                 self.overlay.set_status("Listening", "#22d3ee")
+            print(f"AIRPILOT_LOCK_EVENT locked=False unlocks={self.telemetry.unlock_events}", flush=True)
 
     def _on_mic_pcm16k(self, pcm16k: bytes) -> None:
         if self._stopping.is_set() or not pcm16k:
@@ -284,6 +306,9 @@ class LiveDesktopSession:
         if sent:
             if self.lock_guard.is_locked:
                 self.telemetry.audio_bytes_while_locked += len(pcm16k)
+            elif self.telemetry.unlock_events > 0:
+                self.telemetry.audio_bytes_after_unlock += len(pcm16k)
+                self.telemetry.post_unlock_resumed = True
             self.telemetry.audio_chunks_sent += 1
             self.telemetry.audio_bytes_sent += len(pcm16k)
 
@@ -405,6 +430,10 @@ class LiveDesktopSession:
                     int(getattr(self.audio, "locked_chunks_dropped", 0)),
                 )
                 self.telemetry.gate_chunks_dropped = int(getattr(self.audio, "gate_chunks_dropped", 0))
+                raw_rms = float(getattr(self.audio, "gate_raw_rms_dbfs", float("-inf")))
+                sent_rms = float(getattr(self.audio, "gate_sent_rms_dbfs", float("-inf")))
+                self.telemetry.gate_raw_rms_dbfs = "-Infinity" if raw_rms == float("-inf") else f"{raw_rms:.2f}"
+                self.telemetry.gate_sent_rms_dbfs = "-Infinity" if sent_rms == float("-inf") else f"{sent_rms:.2f}"
             if self.hotkey_listener is not None:
                 self.hotkey_listener.stop()
             if self.overlay is not None:

@@ -158,7 +158,7 @@ class GeminiLiveProvider(VoiceVisionProvider):
             }
         )
 
-    async def send_screen_frame(self, image_bytes: bytes, mime_type: str = "image/webp") -> bool:
+    async def send_screen_frame(self, image_bytes: bytes, mime_type: str = "image/jpeg") -> bool:
         if not image_bytes:
             return False
         return await self._send_json(

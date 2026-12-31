@@ -22,6 +22,7 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_SHOWWINDOW = 0x0040
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
@@ -219,9 +220,10 @@ class FloatingPillOverlay:
         import gc
         import tkinter as tk
 
+        fg_before = int(ctypes.windll.user32.GetForegroundWindow() or 0) if sys.platform == "win32" else 0
         root = tk.Tk()
+        root.withdraw()
         root.overrideredirect(True)
-        root.attributes("-topmost", True)
         root.configure(bg="#111827")
 
         width, height = 360, 48
@@ -269,11 +271,28 @@ class FloatingPillOverlay:
         try:
             raw_hwnd = int(root.winfo_id())
             if sys.platform == "win32":
-                parent = int(ctypes.windll.user32.GetParent(wintypes.HWND(raw_hwnd)) or 0)
+                user32 = ctypes.windll.user32
+                parent = int(user32.GetParent(wintypes.HWND(raw_hwnd)) or 0)
                 self._hwnd = parent if parent else raw_hwnd
                 self._noactivate_applied, _ = apply_noactivate_styles(self._hwnd)
+                user32.SetWindowPos(
+                    wintypes.HWND(self._hwnd),
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                )
+                if fg_before and int(user32.GetForegroundWindow() or 0) == self._hwnd:
+                    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                    user32.SetForegroundWindow.restype = wintypes.BOOL
+                    user32.SetForegroundWindow(wintypes.HWND(fg_before))
+            else:
+                root.deiconify()
         except Exception:
             self._noactivate_applied = False
+            root.deiconify()
 
         self._ready.set()
 

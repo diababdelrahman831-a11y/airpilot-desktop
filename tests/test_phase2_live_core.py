@@ -235,8 +235,10 @@ async def test_live_session_win_l_zero_bytes_and_kill_switch_under_100ms() -> No
         assert len(created[0].sent_audio) == before_count  # ZERO bytes sent while locked!
         assert mock_audio.flushed >= 1
 
-        # 3. Unlock and test grounding counters
+        # 3. Unlock -> mic resumes automatically (post_unlock_resumed=True) + grounding counters
         lock_mon.guard.on_wts_event(WTS_SESSION_UNLOCK)
+        session._on_mic_pcm16k(b"\x33\x00" * 320)
+        await asyncio.sleep(0.02)
         session.on_user_transcript("افتح كروم", True)
         session.on_assistant_transcript("تم فتحته دلوقتي")  # Claim without tool call!
         assert session.telemetry.no_tool_action_claims == 1
@@ -248,10 +250,14 @@ async def test_live_session_win_l_zero_bytes_and_kill_switch_under_100ms() -> No
     telemetry = await session.run(duration_sec=2.0)
     await driver_task
 
-    assert telemetry.audio_bytes_sent == 640
+    assert telemetry.audio_bytes_sent == 1280
     assert telemetry.audio_bytes_while_locked == 0
+    assert telemetry.audio_bytes_after_unlock == 640
+    assert telemetry.post_unlock_resumed is True
+    assert telemetry.gate_sent_rms_dbfs == "-Infinity"
     assert telemetry.locked_chunks_dropped >= 10
     assert telemetry.lock_events == 1
+    assert telemetry.unlock_events == 1
     assert telemetry.stop_source == "kill_hotkey"
     assert telemetry.stop_latency_ms < 100.0
     assert mock_audio.stopped is True
